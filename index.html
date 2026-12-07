@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>刺繡模擬圖工具（v15.3.1）</title>
+<title>刺繡模擬圖工具（v15.3.2）</title>
 <link rel="icon" type="image/png" href="https://deagiftt-beep.github.io/dea-assets/favicon.png">
 <style>
   :root { --cm: 50; --accent: #F29027; }
@@ -347,13 +347,13 @@ function keyAsk(msg) {
     ov = document.createElement('div'); ov.id = 'keyOv';
     ov.innerHTML = '<div class="kb"><div class="kt">輸入登記密碼</div><div class="km" id="keyMsg"></div>' +
       '<input id="keyIn" type="password" autocomplete="off" placeholder="登記密碼">' +
-      '<button id="keyGo" type="button">確定</button><button id="keyLater" type="button" class="kl">先不用（只產圖）</button><div class="ke" id="keyErr"></div></div>';
+      '<button id="keyGo" type="button">確定</button><button id="keyLater" type="button" class="kl">先不用</button><div class="ke" id="keyErr"></div></div>';
     document.body.appendChild(ov);
     document.getElementById('keyGo').onclick = keyTry;
     document.getElementById('keyIn').onkeydown = function (e) { if (e.key === 'Enter') keyTry(); };
     document.getElementById('keyLater').onclick = function () { ov.style.display = 'none'; };
   }
-  document.getElementById('keyMsg').textContent = msg || '第一次在這台電腦使用，輸入一次就會記住。只有「儲存模擬圖資料」需要，產圖不用。';
+  document.getElementById('keyMsg').textContent = msg || '第一次在這台電腦使用，輸入一次就會記住。產圖要用的刺繡字體和「儲存模擬圖資料」都要這個密碼。';
   document.getElementById('keyErr').textContent = '';
   ov.style.display = 'flex';
   setTimeout(function () { var i = document.getElementById('keyIn'); if (i) i.focus(); }, 50);
@@ -368,6 +368,7 @@ function keyTry() {
     go.disabled = false;
     if (res && (res.ok || /不允許的函式/.test(res.error || ''))) {   // 不允許的函式＝密碼對、只是報價系統還沒更新到有 authPing
       document.getElementById('keyOv').style.display = 'none'; document.getElementById('keyIn').value = '';
+      deaFontStart_();   // 2026-12-07 有密碼了，拿刺繡字體（已經載好的話直接回）
       var st = document.getElementById('saveRecordStatus');
       if (st) { st.style.color = '#0d9488'; st.textContent = '✅ 登記密碼已記住'; setTimeout(function () { if (st.textContent === '✅ 登記密碼已記住') st.textContent = ''; }, 4000); }
     } else {
@@ -380,34 +381,108 @@ if (!gasKey() && !navigator.webdriver) {   // 第一次打開就問（RPA 的自
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { keyAsk(''); }); else keyAsk('');
 }
 
-async function loadCloudFont(baseUrl) {
-  const urls = [
-    `${baseUrl}/bbb_slim.ttf`,
-    `https://cdn.jsdelivr.net/gh/deagiftt-beep/dea-assets@main/bbb_slim.ttf`,
-    `${baseUrl}/bbb.ttf`
-  ];
-  for (let round = 0; round < 3; round++) {
-    for (const url of urls) {
-      try {
-        const face = new FontFace('ZhiDai', `url(${url})`);
-        await face.load();
-        document.fonts.add(face);
-        console.log('[字體] 來源:', url);
-        return url;
-      } catch (e) { /* 換下一個 */ }
-    }
-    await new Promise(r => setTimeout(r, 800));
+/* 2026-12-07 刺繡字體 bbb 搬出公開庫（⭐系統 v15.3.2）：
+   字型放 Firebase Storage 私人資料夾，由雲端函式 dea-font 發——只給有登記密碼的電腦（密碼放請求標頭，不放網址）。
+   拿到一次就存在這台瀏覽器（IndexedDB），之後打開不再下載；字型換版時改 FONT_VER。
+   RPA 產圖：mockup_renderer.py 開工具時把登記密碼寫進 localStorage，一樣走這條。 */
+const FONT_FN_URL = 'https://asia-east1-dea-order-system.cloudfunctions.net/dea-font';
+const FONT_VER = '526ac9287423f410';   // bbb_slim.ttf sha256 前 16 碼
+function fontDb_() {
+  return new Promise(function (ok, no) {
+    var r = indexedDB.open('dea-font', 1);
+    r.onupgradeneeded = function () { r.result.createObjectStore('f'); };
+    r.onsuccess = function () { ok(r.result); };
+    r.onerror = function () { no(r.error); };
+  });
+}
+async function fontGet_() {
+  try {
+    var db = await fontDb_();
+    return await new Promise(function (ok) {
+      var q = db.transaction('f').objectStore('f').get('bbb_slim');
+      q.onsuccess = function () { ok(q.result || null); }; q.onerror = function () { ok(null); };
+    });
+  } catch (e) { return null; }
+}
+async function fontPut_(rec) {
+  try {
+    var db = await fontDb_();
+    await new Promise(function (ok) {
+      var t = db.transaction('f', 'readwrite'); t.objectStore('f').put(rec, 'bbb_slim');
+      t.oncomplete = ok; t.onerror = ok; t.onabort = ok;
+    });
+  } catch (e) {}
+}
+async function fontSha16_(buf) {
+  try { var h = new Uint8Array(await crypto.subtle.digest('SHA-256', buf)); return Array.from(h.slice(0, 8)).map(function (x) { return x.toString(16).padStart(2, '0'); }).join(''); }
+  catch (e) { return ''; }
+}
+async function fontFetch_() {
+  var k = gasKey();
+  if (!k) return { err: 'nokey' };
+  for (var i = 0; i < 3; i++) {
+    try {
+      var r = await fetch(FONT_FN_URL, { method: 'POST', headers: { 'X-Dea-Key': k }, cache: 'no-store' });
+      if (r.status === 401) return { err: 'key' };
+      if (r.status === 429) return { err: 'rate' };
+      if (r.ok) {
+        var buf = await r.arrayBuffer(), v = await fontSha16_(buf);
+        if (v && v !== FONT_VER) return { err: 'ver' };
+        return { buf: buf };
+      }
+    } catch (e) { /* 網路不通，再試 */ }
+    await new Promise(function (ok) { setTimeout(ok, 800); });
   }
-  return null;
+  return { err: 'net' };
+}
+var deaFontP_ = null;
+window.deaFontFace = function () {   // 回 {ok, src} 或 {ok:false, err}；載過就直接回上次的結果（兩段工具共用）
+  if (!deaFontP_) deaFontP_ = (async function () {
+    var src = '瀏覽器存檔', hit = await fontGet_(), buf = (hit && hit.ver === FONT_VER && hit.buf) || null;
+    if (!buf) {
+      var r = await fontFetch_();
+      if (!r.buf) { deaFontP_ = null; window.__deaFontErr = r.err; return { ok: false, err: r.err }; }
+      buf = r.buf; src = 'Firebase';
+      await fontPut_({ buf: buf, ver: FONT_VER, at: Date.now() });
+    }
+    try {
+      var face = new FontFace('ZhiDai', buf.slice(0));
+      await face.load(); document.fonts.add(face);
+    } catch (e) { deaFontP_ = null; window.__deaFontErr = 'face'; return { ok: false, err: 'face' }; }
+    window.__deaFontOk = true; window.__deaFontErr = ''; window.__deaFontSrc = src;   // RPA 看這兩個等字體
+    console.log('[字體] 來源:', src);
+    return { ok: true, src: src };
+  })();
+  return deaFontP_;
+};
+function fontStatus_(r) {
+  var el = document.getElementById('systemStatus'); if (!el) return;
+  if (r && r.ok) { el.style.color = ''; el.textContent = '✅ 刺繡字體與圖庫已連線，可直接產圖！'; return; }
+  el.style.color = '#dc2626';
+  var e = r && r.err;
+  el.textContent = e === 'nokey' ? '🔑 要先輸入登記密碼才有刺繡字體（輸入一次就會記住）'
+    : e === 'key' ? '🔑 登記密碼不對或已經換過，請重新輸入，才拿得到刺繡字體'
+    : e === 'rate' ? '❌ 字體下載次數太多，請過一小時再重新整理'
+    : '❌ 字體載入失敗，產出的圖字型會是錯的，請重新整理或手動上傳字體';
+}
+async function deaFontStart_() {
+  var r = await window.deaFontFace();
+  fontStatus_(r);
+  if (!r.ok && !navigator.webdriver) {
+    if (r.err === 'key') {   // 字體函式說密碼不對：先問報價系統，密碼真的錯才清掉重問；報價系統說對＝字體函式那邊設定沒跟上
+      var gu = (document.getElementById('gasUrl') && document.getElementById('gasUrl').value.trim()) || DEFAULT_GAS_URL;
+      jsonpCall(gu, 'authPing', [], function (res) {
+        if (res && res.error === '金鑰錯誤') { setGasKey(''); keyAsk('登記密碼不對或已經換過，請重新輸入。'); }
+        else { var el = document.getElementById('systemStatus'); if (el) el.textContent = '❌ 字體服務的密碼設定沒跟上（登記密碼是對的），請告訴負責人'; }
+      }, function () {});
+    }
+    else if (r.err === 'nokey' && !(document.getElementById('keyOv') && document.getElementById('keyOv').style.display === 'flex')) keyAsk('');
+  }
+  return r;
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
-  const statusEl = document.getElementById('systemStatus');
-  const baseUrl = document.getElementById('githubBaseUrl').value.replace(/\/$/, '');
-  const hit = await loadCloudFont(baseUrl);
-  statusEl.textContent = hit
-    ? '✅ 雲端字體與圖庫已連線，可直接產圖！'
-    : '❌ 字體載入失敗，產出的圖字型會是錯的，請重新整理或手動上傳字體';
+  await deaFontStart_();
 
   // ★ 預設填入寫死的網址；若使用者曾手動改過(localStorage)則用記住的
   try {
@@ -1468,16 +1543,8 @@ async function loadAsset(relPath){
   throw new Error('載入失敗: ' + relPath);
 }
 let fontPromise = null;
-async function loadFont(){
-  for (const b of ROOTS){
-    try {
-      const face = new FontFace('ZhiDai', 'url(' + b + '/bbb_slim.ttf)');
-      await face.load();
-      document.fonts.add(face);
-      return true;
-    } catch(e){}
-  }
-  return false;
+async function loadFont(){   // 2026-12-07 跟上半段共用 window.deaFontFace（字型不再放公開庫）
+  try { return !!(window.deaFontFace && (await window.deaFontFace()).ok); } catch(e){ return false; }
 }
 
 /* ===== 狀態 ===== */
