@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>刺繡模擬圖工具（v15.3.2）</title>
+<title>刺繡模擬圖工具（v15.3.3）</title>
 <link rel="icon" type="image/png" href="https://deagiftt-beep.github.io/dea-assets/favicon.png">
 <style>
   :root { --cm: 50; --accent: #F29027; }
@@ -2374,7 +2374,24 @@ document.getElementById('psSaveCaption').addEventListener('click', () => {
 /* 手機掛繩的存檔/讀取走「2026 刺繡訂單」那支 GAS（模擬圖登記與訂單同一個試算表）
    ※ 這不是 v14 上面那個「登記系統 API 網址」，兩者互不影響 */
 const PS_SHEET_GAS = 'https://script.google.com/macros/s/AKfycbxeKCnWx84fSpzSgF0AYkBBXshkva8HKbvqdOnG2XlViqhZwLNhCLzR0ThQ9JgjzJU/exec';
-function psGasUrl(){ return PS_SHEET_GAS; }
+/* 2026-12-18 刺繡訂單表那支網頁要帶通行碼（k=）。這個網頁是公開的，碼不能寫在這裡：
+   每台電腦第一次存讀手機掛繩檔時輸入一次「刺繡通行碼」，存在這台電腦的瀏覽器（dea_emb_code）。 */
+let EMB_CODE_ASKED = false;
+function embCode(){ try { return localStorage.getItem('dea_emb_code') || window.__embCode || ''; } catch(e){ return window.__embCode || ''; } }
+function embCodeAsk(msg){
+  EMB_CODE_ASKED = true;
+  const v = prompt((msg || '') + '請輸入「刺繡通行碼」（emb- 開頭，問負責人）。這台電腦輸入一次就會記住。');
+  const k = String(v || '').trim();
+  if (!k) return '';
+  if (!/^emb-[a-z0-9]{4}(-[a-z0-9]{4}){3}$/.test(k)){ alert('通行碼格式不對（emb- 開頭、後面四段、每段四個字）'); return ''; }
+  window.__embCode = k; try { localStorage.setItem('dea_emb_code', k); } catch(e){}
+  return k;
+}
+function psGasUrl(){
+  let k = embCode();
+  if (!k && !EMB_CODE_ASKED) k = embCodeAsk('');
+  return PS_SHEET_GAS + (k ? '?k=' + encodeURIComponent(k) : '');
+}
 /* 送出請求。
    已確認的現象：GAS 其實「執行成功了」（試算表與 Drive 都有寫進去），
    只是回應在半路變成一頁 HTML 送不回來 —— 是 Google 端的回應通道問題，
@@ -2383,7 +2400,15 @@ function psGasUrl(){ return PS_SHEET_GAS; }
    所以遇到 HTML 時不要傻傻重送 3MB（白做工又要再等十幾秒），
    而是先用 verify 問一句「剛剛那筆到底有沒有進去」，
    有的話就直接當成功；真的沒進去才重送。 */
-async function psPost(payload, tries, verify, timeoutMs){
+async function psPost(payload, tries, verify, timeoutMs){   // 2026-12-18 碼不對（needKey）→ 清掉、再問一次、重送
+  let j = await psPost0(payload, tries, verify, timeoutMs);
+  if (j && j.needKey){
+    window.__embCode = ''; try { localStorage.removeItem('dea_emb_code'); } catch(e){}
+    if (embCodeAsk('刺繡通行碼不對或還沒輸入。')) j = await psPost0(payload, tries, verify, timeoutMs);
+  }
+  return j;
+}
+async function psPost0(payload, tries, verify, timeoutMs){
   tries = tries || 3;
   let lastErr = null;
   const st = document.getElementById('psExportStatus');
